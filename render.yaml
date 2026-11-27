@@ -1,0 +1,18 @@
+services:
+  - type: worker
+    name: newsdiscbot
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python webhook_bot.py
+    envVars:
+      - key: WEBHOOK_URL
+        sync: false # inserito a mano nel dashboard Render
+      - key: MENTION
+        sync: false
+      - key: POLL_INTERVAL
+        value: "60"
+      - key: BILI_UID
+        value: "3546569016085336"
+      - key: SEND_BACKFILL
+        value: "false"
