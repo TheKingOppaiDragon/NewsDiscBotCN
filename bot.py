@@ -40,6 +40,7 @@ STATE_FILE = BASE_DIR / "state.json"
 ENV_KEYS = (
     "DISCORD_TOKEN", "CHANNEL_ID", "MENTION", "BILI_UID",
     "POLL_INTERVAL", "SEND_BACKFILL", "MAX_PAGES", "WEBHOOK_URL",
+    "BILI_COOKIE",
 )
 
 
@@ -67,6 +68,9 @@ CHANNEL_ID = int(ENV.get("CHANNEL_ID", "0") or 0)
 # <@USER_ID> per un utente, oppure qualsiasi stringa (es. @everyone).
 MENTION = ENV.get("MENTION", "")
 BILI_UID = ENV.get("BILI_UID", "3546569016085336")
+# Cookie di sessione Bilibili (es. "SESSDATA=...; bili_jct=...; ..."):
+# con login il risk-control e' molto piu' permissivo (utile su IP datacenter)
+BILI_COOKIE = ENV.get("BILI_COOKIE", "")
 POLL_INTERVAL = int(ENV.get("POLL_INTERVAL", "90"))
 # Se true, al primo avvio invia anche le dinamiche gia' esistenti.
 SEND_BACKFILL = ENV.get("SEND_BACKFILL", "false").lower() == "true"
@@ -107,7 +111,33 @@ class BiliClient:
         self.wbi_sub_key = ""
         self.wbi_fetched_at = 0.0
         self.last_error: str | None = None
+        self._load_session_cookie()
         self._init_cookies()
+
+    def _load_session_cookie(self):
+        """Inietta BILI_COOKIE nel cookiejar per *.bilibili.com."""
+        if not BILI_COOKIE:
+            return
+        from http.cookiejar import Cookie
+
+        for part in BILI_COOKIE.split(";"):
+            if "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not k:
+                continue
+            self.cj.set_cookie(
+                Cookie(
+                    version=0, name=k, value=v, port=None,
+                    port_specified=False, domain=".bilibili.com",
+                    domain_specified=True, domain_initial_dot=True,
+                    path="/", path_specified=True, secure=False,
+                    expires=None, discard=True, comment=None,
+                    comment_url=None, rest={}, rfc2109=False,
+                )
+            )
+        log.info("Cookie di sessione Bilibili caricati")
 
     # -- http helpers -----------------------------------------------------
 

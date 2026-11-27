@@ -16,3 +16,5 @@ services:
         value: "3546569016085336"
       - key: SEND_BACKFILL
         value: "false"
+      - key: BILI_COOKIE
+        sync: false # cookie di sessione bilibili, se serve
