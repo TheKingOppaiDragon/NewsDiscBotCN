@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import sys
 import time
 import urllib.parse
@@ -36,6 +37,12 @@ ENV_FILE = BASE_DIR / ".env"
 STATE_FILE = BASE_DIR / "state.json"
 
 
+ENV_KEYS = (
+    "DISCORD_TOKEN", "CHANNEL_ID", "MENTION", "BILI_UID",
+    "POLL_INTERVAL", "SEND_BACKFILL", "MAX_PAGES", "WEBHOOK_URL",
+)
+
+
 def load_env(path: Path) -> dict:
     env = {}
     if path.exists():
@@ -45,6 +52,10 @@ def load_env(path: Path) -> dict:
                 continue
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip().strip('"').strip("'")
+    # le variabili d'ambiente reali (Render, ecc.) hanno la precedenza
+    for k in ENV_KEYS:
+        if k in os.environ:
+            env[k] = os.environ[k]
     return env
 
 
