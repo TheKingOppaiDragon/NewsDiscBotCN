@@ -34,8 +34,10 @@ firma WBI e cookie `buvid3` anonimi.
 
 Un webhook non può ricevere slash command: serve un bot connesso al gateway.
 `music_bot.py` è un processo separato avviato dallo stesso worker delle news
-tramite `run_all.py`, usa `DISCORD_TOKEN` e funziona **solo** nel canale
-`MUSIC_CHANNEL_ID` (default `1220851890179539086`). Il webhook delle news
+tramite `run_all.py`, usa `DISCORD_TOKEN` e funziona **solo** nei canali
+indicati in `MUSIC_CHANNEL_ID` (default `1220851890179539086`; per più canali
+separa gli ID con una virgola, es. `1220851890179539086,1575418675354280037`).
+Il webhook delle news
 resta com'è: `run_all.py` avvia `webhook_bot.py` e `music_bot.py` insieme,
 riavviandoli se uno dei due esce.
 
@@ -89,8 +91,9 @@ web service costa 0 $ e, se va in sleep, si risveglia alla prima visita.
 3. Nella tab *Environment* del worker aggiungi:
    - `DISCORD_TOKEN`: token del bot (lo stesso del test locale).
    - `NETEASE_COOKIE`: `MUSIC_U=...; __csrf=...` del tuo account.
-   - `MUSIC_CHANNEL_ID`: `1220851890179539086` (per testare usa
-     `1575418675354280037`).
+   - `MUSIC_CHANNEL_ID`: `1220851890179539086` (per testare aggiungi l'ID
+     del canale di test separato da virgola, es.
+     `1220851890179539086,1575418675354280037`).
    - `DOWNLOAD_PAGE_URL`: lo ottieni al punto 5.
    - `MAX_TRACKS=300`, `AUDIO_LEVEL=standard`, `HOST_PART_MB=300`,
      `CHUNK_MB=200`, `CHUNK_MAX_TRACKS=30`, `COOLDOWN_MIN=10`.

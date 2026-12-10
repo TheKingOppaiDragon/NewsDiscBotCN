@@ -7,7 +7,7 @@ Bot separato dal webhook delle news: usa lo stesso DISCORD_TOKEN ma gira
 come processo a parte, quindi il webhook su Render resta intatto.
 
 Config (.env):
-    MUSIC_CHANNEL_ID=1220851890179539086   # unico canale dove funziona
+    MUSIC_CHANNEL_ID=1220851890179539086   # uno o più canali, separati da virgola
     NETEASE_COOKIE=MUSIC_U=...; __csrf=... # cookie da music.163.com loggato
     DOWNLOAD_PAGE_URL=https://...          # pagina link diretti (link_page.py)
     MAX_TRACKS=300                         # limite brani per comando
@@ -49,7 +49,22 @@ from discord import app_commands
 # bot.py imposta stdout/stderr in UTF-8 e carica il .env
 from bot import ENV
 
-MUSIC_CHANNEL_ID = int(ENV.get("MUSIC_CHANNEL_ID", "1220851890179539086") or 0)
+def _channel_ids(raw: str) -> list[int]:
+    ids = []
+    for part in raw.replace(",", " ").split():
+        try:
+            ids.append(int(part))
+        except ValueError:
+            raise SystemExit(
+                f"Invalid MUSIC_CHANNEL_ID: {part!r} "
+                "(use numeric IDs, comma-separated)"
+            )
+    return ids
+
+
+MUSIC_CHANNEL_IDS = _channel_ids(
+    ENV.get("MUSIC_CHANNEL_ID", "1220851890179539086") or ""
+)
 DISCORD_TOKEN = ENV.get("DISCORD_TOKEN", "")
 NETEASE_COOKIE = " ".join(ENV.get("NETEASE_COOKIE", "").split())
 MAX_TRACKS = max(1, int(ENV.get("MAX_TRACKS", "300") or 300))
@@ -665,9 +680,10 @@ download_group = app_commands.Group(
 async def playlist_cmd(
     interaction: discord.Interaction, link: str, mode: str = DEFAULT_MODE
 ):
-    if interaction.channel_id != MUSIC_CHANNEL_ID:
+    if interaction.channel_id not in MUSIC_CHANNEL_IDS:
+        channels = ", ".join(f"<#{cid}>" for cid in MUSIC_CHANNEL_IDS)
         await interaction.response.send_message(
-            f"This command only works in <#{MUSIC_CHANNEL_ID}>.",
+            f"This command only works in {channels}.",
             ephemeral=True,
         )
         return
@@ -955,19 +971,23 @@ class MusicBot(discord.Client):
 
     async def on_ready(self):
         log.info("Logged in as %s", self.user)
-        channel = self.get_channel(MUSIC_CHANNEL_ID)
-        if channel is None:
-            try:
-                channel = await self.fetch_channel(MUSIC_CHANNEL_ID)
-            except Exception as exc:  # noqa: BLE001
-                log.error("Channel %s not found: %s", MUSIC_CHANNEL_ID, exc)
-                return
-        guild = getattr(channel, "guild", None)
-        if guild is None:
-            log.error("Channel %s is not in a guild.", MUSIC_CHANNEL_ID)
-            return
-        log.info("Channel: #%s", getattr(channel, "name", MUSIC_CHANNEL_ID))
-        await self._register_command(guild)
+        guilds: dict[int, discord.Guild] = {}
+        for cid in MUSIC_CHANNEL_IDS:
+            channel = self.get_channel(cid)
+            if channel is None:
+                try:
+                    channel = await self.fetch_channel(cid)
+                except Exception as exc:  # noqa: BLE001
+                    log.error("Channel %s not found: %s", cid, exc)
+                    continue
+            guild = getattr(channel, "guild", None)
+            if guild is None:
+                log.error("Channel %s is not in a guild.", cid)
+                continue
+            log.info("Channel: #%s", getattr(channel, "name", cid))
+            guilds[guild.id] = guild
+        for guild in guilds.values():
+            await self._register_command(guild)
 
     async def _register_command(self, guild: discord.Guild):
         """Create/update only /download, without wiping other commands."""
@@ -1005,7 +1025,7 @@ class MusicBot(discord.Client):
 def main():
     if not DISCORD_TOKEN:
         raise SystemExit("Missing DISCORD_TOKEN in the environment")
-    if not MUSIC_CHANNEL_ID:
+    if not MUSIC_CHANNEL_IDS:
         raise SystemExit("Missing MUSIC_CHANNEL_ID in the environment")
     if not NETEASE_COOKIE:
         log.warning(
