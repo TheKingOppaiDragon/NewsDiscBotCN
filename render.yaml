@@ -18,3 +18,29 @@ services:
         value: "false"
       - key: BILI_COOKIE
         sync: false # cookie di sessione bilibili, se serve
+
+  - type: worker
+    name: newsdiscbot-music
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python music_bot.py
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false # token del bot Discord (segreto, inserisci nel dashboard)
+      - key: MUSIC_CHANNEL_ID
+        value: "1220851890179539086" # canale definitivo; per test usa 1575418675354280037
+      - key: NETEASE_COOKIE
+        sync: false # cookie MUSIC_U=...; __csrf=... del tuo account NetEase
+      - key: MAX_TRACKS
+        value: "300"
+      - key: AUDIO_LEVEL
+        value: "exhigh"
+      - key: HOST_PART_MB
+        value: "300"
+      - key: CHUNK_MB
+        value: "200"
+      - key: CHUNK_MAX_TRACKS
+        value: "30"
+      - key: COOLDOWN_MIN
+        value: "10"
