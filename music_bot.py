@@ -9,9 +9,10 @@ come processo a parte, quindi il webhook su Render resta intatto.
 Config (.env):
     MUSIC_CHANNEL_ID=1220851890179539086   # unico canale dove funziona
     NETEASE_COOKIE=MUSIC_U=...; __csrf=... # cookie da music.163.com loggato
+    DOWNLOAD_PAGE_URL=https://...          # pagina link diretti (link_page.py)
     MAX_TRACKS=300                         # limite brani per comando
     DOWNLOAD_WORKERS=4
-    AUDIO_LEVEL=exhigh                     # standard | higher | exhigh
+    AUDIO_LEVEL=standard                   # standard | higher | exhigh
     HOST_PART_MB=300                       # ZIP max caricato su gofile
     CHUNK_MB=200                           # brani elaborati per volta (disco)
     CHUNK_MAX_TRACKS=30
@@ -53,7 +54,9 @@ DISCORD_TOKEN = ENV.get("DISCORD_TOKEN", "")
 NETEASE_COOKIE = " ".join(ENV.get("NETEASE_COOKIE", "").split())
 MAX_TRACKS = max(1, int(ENV.get("MAX_TRACKS", "300") or 300))
 WORKERS = max(1, min(8, int(ENV.get("DOWNLOAD_WORKERS", "4") or 4)))
-AUDIO_LEVEL = (ENV.get("AUDIO_LEVEL", "exhigh") or "exhigh").strip().lower()
+AUDIO_LEVEL = (ENV.get("AUDIO_LEVEL", "standard") or "standard").strip().lower()
+DOWNLOAD_PAGE_URL = (ENV.get("DOWNLOAD_PAGE_URL", "") or "").strip().rstrip("/")
+DEFAULT_MODE = "page" if DOWNLOAD_PAGE_URL else "zip"
 HOST_PART_MB = max(50, int(ENV.get("HOST_PART_MB", "300") or 300))
 CHUNK_MB = max(50, int(ENV.get("CHUNK_MB", "200") or 200))
 CHUNK_MAX_TRACKS = max(1, int(ENV.get("CHUNK_MAX_TRACKS", "30") or 30))
@@ -259,6 +262,7 @@ def resolve_urls(track_ids: list[str]) -> dict:
             "url": f"{API}/song/media/outer/url?id={tid}.mp3",
             "type": "mp3",
             "size": 0,
+            "fallback": True,
         }
     return urls
 
@@ -645,16 +649,75 @@ download_group = app_commands.Group(
 
 
 @download_group.command(
-    name="playlist", description="Download a NetEase playlist and get it as a ZIP"
+    name="playlist",
+    description="Download a NetEase playlist (direct links page or gofile ZIP)",
 )
-@app_commands.describe(link="NetEase playlist link or ID")
-async def playlist_cmd(interaction: discord.Interaction, link: str):
+@app_commands.describe(
+    link="NetEase playlist link or ID",
+    mode="Direct links page (no Render bandwidth) or ZIP on gofile",
+)
+@app_commands.choices(
+    mode=[
+        app_commands.Choice(name="Direct links page", value="page"),
+        app_commands.Choice(name="Gofile ZIP", value="zip"),
+    ]
+)
+async def playlist_cmd(
+    interaction: discord.Interaction, link: str, mode: str = DEFAULT_MODE
+):
     if interaction.channel_id != MUSIC_CHANNEL_ID:
         await interaction.response.send_message(
             f"This command only works in <#{MUSIC_CHANNEL_ID}>.",
             ephemeral=True,
         )
         return
+
+    try:
+        playlist_id = parse_playlist_id(link)
+    except ValueError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True)
+        return
+
+    if mode == "page":
+        if not DOWNLOAD_PAGE_URL:
+            await interaction.response.send_message(
+                "Page mode is not configured: set `DOWNLOAD_PAGE_URL` to the "
+                "link page service URL (see README).",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(thinking=True)
+        try:
+            loop = asyncio.get_running_loop()
+            playlist = await loop.run_in_executor(
+                None, fetch_playlist, playlist_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            await interaction.edit_original_response(
+                content=f"{interaction.user.mention} Playlist error: {exc}"
+            )
+            return
+        page_url = f"{DOWNLOAD_PAGE_URL}/p/{playlist['id']}"
+        content = (
+            f"{interaction.user.mention} **Playlist:** "
+            f"{_safe_name(playlist['name'], 100)}"
+            + (f" · {playlist['creator']}" if playlist["creator"] else "")
+            + f"\n**Tracks:** {playlist['track_count']}"
+            + f"\n**Direct download page:** {page_url}\n"
+            "The page lists the available tracks with download buttons. "
+            "Links are generated when you open it: reload the page if a "
+            "track stops working. The first visit can take up to a minute "
+            "while the page service wakes up. VIP/copyright tracks may be "
+            "unavailable.\n"
+            "Want one ZIP instead? Run the command again with mode "
+            "**Gofile ZIP**."
+        )
+        try:
+            await interaction.followup.send(content=content)
+        except discord.HTTPException:
+            await interaction.channel.send(content=content)
+        return
+
     if not NETEASE_COOKIE:
         await interaction.response.send_message(
             "Missing `NETEASE_COOKIE` in the bot environment: without a "
@@ -678,12 +741,6 @@ async def playlist_cmd(interaction: discord.Interaction, link: str):
                 ephemeral=True,
             )
             return
-
-    try:
-        playlist_id = parse_playlist_id(link)
-    except ValueError as exc:
-        await interaction.response.send_message(str(exc), ephemeral=True)
-        return
 
     await interaction.response.defer(thinking=True)
     _last_use[interaction.user.id] = time.monotonic()

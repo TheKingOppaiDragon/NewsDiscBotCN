@@ -28,10 +28,12 @@ services:
         value: "1220851890179539086" # canale definitivo; per test usa 1575418675354280037
       - key: NETEASE_COOKIE
         sync: false # cookie MUSIC_U=...; __csrf=... del tuo account NetEase
+      - key: DOWNLOAD_PAGE_URL
+        sync: false # URL del web service newsdiscbot-links (es. https://....onrender.com)
       - key: MAX_TRACKS
         value: "300"
       - key: AUDIO_LEVEL
-        value: "exhigh"
+        value: "standard"
       - key: HOST_PART_MB
         value: "300"
       - key: CHUNK_MB
@@ -40,3 +42,20 @@ services:
         value: "30"
       - key: COOLDOWN_MIN
         value: "10"
+
+  # Pagina gratuita con i link diretti: l'audio va da NetEase al browser,
+  # quindi non consuma banda del worker.
+  - type: web
+    name: newsdiscbot-links
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python link_page.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: NETEASE_COOKIE
+        sync: false # stesso cookie del worker
+      - key: AUDIO_LEVEL
+        value: "standard"
+      - key: MAX_TRACKS
+        value: "300"
