@@ -123,10 +123,14 @@ supervisor lo riavvia con backoff senza fermare l'altro.
   (`m701/m703/m801/m803`) e mostra i bottoni. Il browser scarica il file
   direttamente da NetEase (CORS abilitato) con nome
   `NN - Artista - Titolo.mp3`.
-- **Download all** scarica i brani in sequenza: il browser può chiedere di
-  consentire i download multipli, accetta. C'è anche *Stop*.
-- I link sono temporanei: vengono rigenerati a ogni apertura della pagina;
-  se un brano non parte, ricarica (`Refresh links`).
+- **Download ZIP** scarica i brani nel browser e crea lo ZIP **lì**, senza
+  passare dal server: su Chrome/Edge (File System Access API) salva un unico
+  `.zip` scelto dall'utente; sugli altri browser lo divide in parti da
+  `ZIP_PART_MB` (default 200 MB) e il browser può chiedere di consentire i
+  download multipli. C'è anche *Stop* (lo ZIP parziale resta valido).
+- I bottoni su ogni riga scaricano il singolo brano. I link sono temporanei:
+  vengono rigenerati a ogni apertura della pagina; se un brano non parte,
+  ricarica (`Refresh links`).
 - La pagina è pubblica: chiunque abbia il link può scaricare la playlist.
 - Il primo accesso dopo ~15 minuti di inattività può richiedere fino a un
   minuto (risveglio del servizio free).

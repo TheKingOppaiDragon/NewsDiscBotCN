@@ -10,7 +10,8 @@ Uso locale:
     python link_page.py                 # http://127.0.0.1:8080/p/<id>
 
 Render: Web Service gratuito, start command `python link_page.py`.
-Env: NETEASE_COOKIE, AUDIO_LEVEL (standard), MAX_TRACKS, PAGE_CACHE_TTL.
+Env: NETEASE_COOKIE, AUDIO_LEVEL (standard), MAX_TRACKS, PAGE_CACHE_TTL,
+ZIP_PART_MB (dimensione massima di ogni ZIP lato browser, default 200).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from aiohttp import web
 
@@ -37,6 +39,9 @@ from music_bot import (
 
 CACHE_TTL = max(30, int(os.environ.get("PAGE_CACHE_TTL", "240") or 240))
 HOST_TTL = 600
+ZIP_PART_MB = max(50, int(os.environ.get("ZIP_PART_MB", "200") or 200))
+FFLATE_PATH = Path(__file__).with_name("fflate.min.js")
+FFLATE_JS = FFLATE_PATH.read_bytes() if FFLATE_PATH.exists() else b""
 CANDIDATE_HOSTS = ("m701.music.126.net", "m703.music.126.net",
                    "m801.music.126.net", "m803.music.126.net")
 
@@ -134,10 +139,268 @@ def _build(playlist_id: str) -> dict:
     }
 
 
+PAGE_JS = r"""
+'use strict';
+const ZIP_PART_MB = __ZIP_PART_MB__;
+const PART_BYTES = ZIP_PART_MB * 1024 * 1024;
+const CONCURRENCY = 3;
+
+function setStatus(t) { document.getElementById('status').textContent = t; }
+function fmtBytes(n) {
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+  return Math.max(1, Math.round(n / 1048576)) + ' MB';
+}
+function psleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function safeName(s) {
+  return (s || 'playlist').replace(/[\\/:*?"<>|]+/g, '_').trim().slice(0, 80)
+    || 'playlist';
+}
+function anchorSave(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 120000);
+}
+
+async function save(btn) {
+  const url = btn.dataset.url, name = btn.dataset.name;
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '...';
+  try {
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const blob = await resp.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    return true;
+  } catch (err) {
+    console.error(err);
+    return false;
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+}
+async function saveAlert(btn) {
+  if (!(await save(btn))) {
+    alert('Download failed. Refresh the page for fresh links.');
+  }
+}
+
+let stopRequested = false;
+const aborters = new Set();
+function abortFetches() {
+  aborters.forEach(function (c) { try { c.abort(); } catch (e) {} });
+}
+function stopAll() {
+  stopRequested = true;
+  abortFetches();
+  setStatus('Stopping...');
+}
+
+function tracks() {
+  return Array.prototype.map.call(
+    document.querySelectorAll('button.dl'),
+    function (b) { return { url: b.dataset.url, name: b.dataset.name }; }
+  );
+}
+
+async function fetchTrack(t) {
+  const c = new AbortController();
+  aborters.add(c);
+  try {
+    const r = await fetch(t.url, { signal: c.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return new Uint8Array(await r.arrayBuffer());
+  } finally {
+    aborters.delete(c);
+  }
+}
+
+async function* streamTracks(list, stats) {
+  const pending = [];
+  let next = 0;
+  function fill() {
+    while (!stopRequested && pending.length < CONCURRENCY && next < list.length) {
+      const t = list[next++];
+      pending.push(
+        fetchTrack(t).then(function (data) { return { t: t, data: data }; })
+          .catch(function (err) { return { t: t, err: err }; })
+      );
+    }
+  }
+  fill();
+  try {
+    while (pending.length) {
+      const item = await pending.shift();
+      fill();
+      stats.done++;
+      if (item.err) {
+        if (!(stopRequested && item.err.name === 'AbortError')) {
+          stats.failed++;
+          console.error(item.t.name, item.err);
+        }
+      } else {
+        stats.bytes += item.data.length;
+        setStatus('Fetching ' + stats.done + '/' + list.length + ' · '
+          + fmtBytes(stats.bytes));
+        yield { name: item.t.name, data: item.data };
+      }
+      if (stopRequested) break;
+    }
+  } finally {
+    abortFetches();
+  }
+}
+
+async function zipToDisk(list, base, stats) {
+  const handle = await window.showSaveFilePicker({
+    suggestedName: base + '.zip',
+    types: [{ description: 'ZIP archive',
+              accept: { 'application/zip': ['.zip'] } }]
+  });
+  const writable = await handle.createWritable();
+  let chain = Promise.resolve();
+  let zipErr = null;
+  const zip = new fflate.Zip(function (err, chunk, final) {
+    if (err) { zipErr = err; return; }
+    if (chunk) chain = chain.then(function () { return writable.write(chunk); });
+    if (final) chain = chain.then(function () { return writable.close(); });
+  });
+  try {
+    for await (const item of streamTracks(list, stats)) {
+      const entry = new fflate.ZipPassThrough(item.name);
+      zip.add(entry);
+      entry.push(item.data, true);
+      await chain;
+    }
+    zip.end();
+    await chain;
+    if (zipErr) throw zipErr;
+  } catch (err) {
+    try { await writable.abort(); } catch (e) {}
+    throw err;
+  }
+  return handle.name;
+}
+
+async function zipInParts(list, base, stats) {
+  let files = Object.create(null);
+  let partBytes = 0, partNo = 1, parts = 0;
+  async function flush() {
+    if (!Object.keys(files).length) return;
+    setStatus('Building ZIP part ' + partNo + ' (' + fmtBytes(partBytes) + ')...');
+    const out = await new Promise(function (resolve, reject) {
+      fflate.zip(files, { level: 0 }, function (err, data) {
+        if (err) reject(err); else resolve(data);
+      });
+    });
+    const name = base + (partNo === 1 ? '' : ' - part ' + partNo) + '.zip';
+    anchorSave(new Blob([out], { type: 'application/zip' }), name);
+    parts++; partNo++;
+    files = Object.create(null);
+    partBytes = 0;
+    await psleep(900);
+  }
+  for await (const item of streamTracks(list, stats)) {
+    files[item.name] = item.data;
+    partBytes += item.data.length;
+    if (partBytes >= PART_BYTES) await flush();
+  }
+  await flush();
+  return parts;
+}
+
+async function downloadZip() {
+  if (typeof fflate === 'undefined') {
+    alert('ZIP library failed to load: downloading tracks one by one.');
+    return downloadEach();
+  }
+  const list = tracks();
+  if (!list.length) { setStatus('No downloadable tracks.'); return; }
+  stopRequested = false;
+  const zipBtn = document.getElementById('zip');
+  const stopBtn = document.getElementById('stop');
+  const stats = { done: 0, bytes: 0, failed: 0 };
+  const h1 = document.querySelector('h1');
+  const base = safeName(h1 ? h1.textContent : 'playlist');
+  zipBtn.disabled = true;
+  stopBtn.hidden = false;
+  try {
+    if (window.showSaveFilePicker) {
+      try {
+        const saved = await zipToDisk(list, base, stats);
+        setStatus((stopRequested ? 'Partial ZIP saved: ' : 'ZIP saved: ') + saved
+          + ' · ' + fmtBytes(stats.bytes)
+          + (stats.failed ? ' · ' + stats.failed + ' failed' : ''));
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          setStatus('Save cancelled.');
+          return;
+        }
+        console.warn('File picker unavailable, splitting ZIP into parts', err);
+      }
+    }
+    const parts = await zipInParts(list, base, stats);
+    setStatus((stopRequested ? 'Partial: ' : 'Saved ') + parts + ' ZIP part'
+      + (parts === 1 ? '' : 's') + ' · ' + fmtBytes(stats.bytes)
+      + (stats.failed ? ' · ' + stats.failed + ' failed' : ''));
+  } catch (err) {
+    console.error(err);
+    setStatus('ZIP failed: ' + err.message);
+    alert('ZIP failed: ' + err.message);
+  } finally {
+    zipBtn.disabled = false;
+    stopBtn.hidden = true;
+    abortFetches();
+  }
+}
+
+async function downloadEach() {
+  stopRequested = false;
+  const btns = Array.prototype.slice.call(document.querySelectorAll('button.dl'));
+  const stopBtn = document.getElementById('stop');
+  stopBtn.hidden = false;
+  let done = 0, failed = 0;
+  for (let i = 0; i < btns.length; i++) {
+    if (stopRequested) break;
+    setStatus('Downloading ' + (i + 1) + '/' + btns.length + '...');
+    if (await save(btns[i])) done++; else failed++;
+    await psleep(600);
+  }
+  stopBtn.hidden = true;
+  setStatus('Finished: ' + done + ' downloaded'
+    + (failed ? ', ' + failed + ' failed' : '')
+    + (stopRequested ? ' (stopped)' : ''));
+}
+
+async function copyLinks() {
+  const links = Array.prototype.map.call(
+    document.querySelectorAll('button.dl'), function (b) { return b.dataset.url; }
+  );
+  try {
+    await navigator.clipboard.writeText(links.join('\n'));
+    setStatus('Links copied.');
+  } catch (err) {
+    setStatus('Copy failed: ' + err.message);
+  }
+}
+"""
+
+
 def _render(data: dict) -> str:
     playlist = data["playlist"]
     rows = data["rows"]
     available = sum(1 for row in rows if row["available"])
+    page_js = PAGE_JS.replace("__ZIP_PART_MB__", str(ZIP_PART_MB))
     name = html.escape(playlist["name"])
     creator = html.escape(playlist["creator"] or "")
     meta = [part for part in (creator, f"{available}/{len(rows)} available",
@@ -221,15 +484,17 @@ tr.na .title, tr.na .sub {{ color: #5f6673; }}
   {omitted_note}
   {host_warning}
   <div class="actions">
-    <button id="all" onclick="downloadAll()">Download all ({available})</button>
+    <button id="zip" onclick="downloadZip()">Download ZIP ({available})</button>
     <button id="stop" onclick="stopAll()" hidden>Stop</button>
     <button onclick="copyLinks()">Copy all links</button>
     <button onclick="location.reload()">Refresh links</button>
   </div>
-  <p class="note">Files are fetched directly from NetEase at
-  {AUDIO_LEVEL} quality. Links are temporary: refresh the page if one stops
-  working. For "Download all", allow multiple downloads when the browser
-  asks. VIP/copyright tracks may be unavailable.</p>
+  <p class="note">Download ZIP fetches every track directly from NetEase in
+  your browser and saves a .zip: the audio never passes through this server.
+  In Chrome/Edge it saves one file; other browsers split it into parts of
+  ~{ZIP_PART_MB} MB (allow multiple downloads if asked). The buttons on each
+  row download single tracks. Links are temporary: refresh the page if one
+  stops working. VIP/copyright tracks may be unavailable.</p>
   <p id="status" class="status"></p>
 </header>
 <main>
@@ -237,66 +502,8 @@ tr.na .title, tr.na .sub {{ color: #5f6673; }}
 {''.join(body_rows)}
 </table>
 </main>
-<script>
-function setStatus(t) {{ document.getElementById('status').textContent = t; }}
-async function save(btn) {{
-  const url = btn.dataset.url, name = btn.dataset.name;
-  const old = btn.textContent;
-  btn.disabled = true; btn.textContent = '...';
-  try {{
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const blob = await resp.blob();
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    return true;
-  }} catch (err) {{
-    console.error(err);
-    return false;
-  }} finally {{
-    btn.disabled = false; btn.textContent = old;
-  }}
-}}
-async function saveAlert(btn) {{
-  if (!(await save(btn))) {{
-    alert('Download failed. Refresh the page for fresh links.');
-  }}
-}}
-let stopRequested = false;
-function stopAll() {{ stopRequested = true; }}
-async function downloadAll() {{
-  stopRequested = false;
-  const btns = [...document.querySelectorAll('button.dl')];
-  const stopBtn = document.getElementById('stop');
-  stopBtn.hidden = false;
-  let done = 0, failed = 0;
-  for (let i = 0; i < btns.length; i++) {{
-    if (stopRequested) break;
-    setStatus('Downloading ' + (i + 1) + '/' + btns.length + '…');
-    if (await save(btns[i])) done++; else failed++;
-    await new Promise(r => setTimeout(r, 600));
-  }}
-  stopBtn.hidden = true;
-  setStatus('Finished: ' + done + ' downloaded' +
-    (failed ? ', ' + failed + ' failed' : '') +
-    (stopRequested ? ' (stopped)' : ''));
-}}
-async function copyLinks() {{
-  const links = [...document.querySelectorAll('button.dl')]
-    .map(b => b.dataset.url);
-  try {{
-    await navigator.clipboard.writeText(links.join('\\n'));
-    setStatus('Links copied.');
-  }} catch (err) {{
-    setStatus('Copy failed: ' + err.message);
-  }}
-}}
-</script>
+<script src="/fflate.js"></script>
+<script>{page_js}</script>
 </body>
 </html>"""
 
@@ -340,6 +547,16 @@ async def index(request: web.Request) -> web.Response:
     )
 
 
+async def fflate_file(request: web.Request) -> web.Response:
+    if not FFLATE_JS:
+        raise web.HTTPNotFound()
+    return web.Response(
+        body=FFLATE_JS,
+        content_type="application/javascript",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 async def health(request: web.Request) -> web.Response:
     return web.Response(text="ok", content_type="text/plain")
 
@@ -348,6 +565,7 @@ def main():
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/healthz", health)
+    app.router.add_get("/fflate.js", fflate_file)
     app.router.add_get("/p/{playlist_id}", page)
     port = int(os.environ.get("PORT", "8080") or "8080")
     web.run_app(app, host="0.0.0.0", port=port, print=None)
