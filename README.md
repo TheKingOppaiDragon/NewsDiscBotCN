@@ -139,6 +139,12 @@ supervisor lo riavvia con backoff senza fermare l'altro.
 - I bottoni su ogni riga scaricano il singolo brano. I link sono temporanei:
   vengono rigenerati a ogni apertura della pagina; se un brano non parte,
   ricarica (`Refresh links`).
+- Ogni riga mostra la copertina dell'album. Il download (singolo o ZIP)
+  incorpora nel file i tag — titolo, artista, album, anno, numero traccia — e
+  la copertina ufficiale a 500 px (ID3 per gli MP3, Vorbis comment + picture
+  per i FLAC). Le copertine passano dal proxy `/img` del servizio (i server
+  NetEase non mandano header CORS): pochi kB per brano, l'audio resta diretto
+  dal CDN al browser.
 - La pagina è pubblica: chiunque abbia il link può scaricare la playlist.
 - Il primo accesso dopo ~15 minuti di inattività può richiedere fino a un
   minuto (risveglio del servizio free).

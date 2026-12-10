@@ -205,11 +205,17 @@ def fetch_tracks(track_ids: list[str]) -> list[dict]:
             artists = [
                 a.get("name") for a in song.get("artists") or [] if a.get("name")
             ]
+            album = song.get("album") or {}
+            published = int(album.get("publishTime") or 0)
             found[str(song.get("id"))] = {
                 "id": str(song.get("id")),
                 "title": song.get("name") or "Untitled",
                 "artists": artists or ["Unknown"],
-                "album": (song.get("album") or {}).get("name") or "",
+                "album": album.get("name") or "",
+                "cover": album.get("picUrl") or "",
+                "year": time.strftime("%Y", time.gmtime(published / 1000))
+                if published else "",
+                "track_no": song.get("no") or 0,
                 "duration": song.get("duration") or song.get("dt") or 0,
                 "fee": song.get("fee") or 0,
             }
