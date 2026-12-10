@@ -55,7 +55,7 @@ services:
     envVars:
       - key: NETEASE_COOKIE
         sync: false # stesso cookie del worker
-      - key: AUDIO_LEVEL
-        value: "standard"
+      - key: PAGE_LEVEL
+        value: "lossless" # FLAC se l'account può, altrimenti MP3 per brano
       - key: MAX_TRACKS
         value: "300"

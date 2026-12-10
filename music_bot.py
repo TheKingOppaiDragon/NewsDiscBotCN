@@ -237,12 +237,13 @@ def chunk_tracks(
         yield chunk
 
 
-def resolve_urls(track_ids: list[str]) -> dict:
-    """URL di download al livello configurato, poi standard; fallback outer."""
+def resolve_urls(track_ids: list[str], level: str | None = None) -> dict:
+    """URL al livello richiesto (default AUDIO_LEVEL), poi standard; outer."""
+    level = (level or AUDIO_LEVEL).strip().lower()
     urls: dict[str, dict] = {}
     pending = list(track_ids)
-    levels = [AUDIO_LEVEL]
-    if AUDIO_LEVEL != "standard":
+    levels = [level]
+    if level != "standard":
         levels.append("standard")
     for level in levels:
         missing = [tid for tid in pending if tid not in urls]

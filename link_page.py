@@ -10,8 +10,9 @@ Uso locale:
     python link_page.py                 # http://127.0.0.1:8080/p/<id>
 
 Render: Web Service gratuito, start command `python link_page.py`.
-Env: NETEASE_COOKIE, AUDIO_LEVEL (standard), MAX_TRACKS, PAGE_CACHE_TTL,
-ZIP_PART_MB (dimensione massima di ogni ZIP lato browser, default 200).
+Env: NETEASE_COOKIE, PAGE_LEVEL (lossless|standard, default lossless),
+MAX_TRACKS, PAGE_CACHE_TTL, ZIP_PART_MB (max ZIP part size in the browser,
+default 200).
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from pathlib import Path
 from aiohttp import web
 
 from music_bot import (
-    AUDIO_LEVEL,
     MAX_TRACKS,
     UA,
     fetch_playlist,
@@ -40,6 +40,11 @@ from music_bot import (
 CACHE_TTL = max(30, int(os.environ.get("PAGE_CACHE_TTL", "240") or 240))
 HOST_TTL = 600
 ZIP_PART_MB = max(50, int(os.environ.get("ZIP_PART_MB", "200") or 200))
+LEVELS = ("lossless", "standard")
+PAGE_LEVEL = (os.environ.get("PAGE_LEVEL", "lossless") or "lossless").strip().lower()
+if PAGE_LEVEL not in LEVELS:
+    PAGE_LEVEL = "lossless"
+ZIP_FORCE_PARTS_BYTES = 3500 * 1024 * 1024
 FFLATE_PATH = Path(__file__).with_name("fflate.min.js")
 FFLATE_JS = FFLATE_PATH.read_bytes() if FFLATE_PATH.exists() else b""
 CANDIDATE_HOSTS = ("m701.music.126.net", "m703.music.126.net",
@@ -97,12 +102,12 @@ def _filename(index: int, track: dict, ext: str) -> str:
     return f"{base[:120].rstrip(' .') or 'track'}.{ext}"
 
 
-def _build(playlist_id: str) -> dict:
+def _build(playlist_id: str, level: str = PAGE_LEVEL) -> dict:
     playlist = fetch_playlist(playlist_id)
     ids = playlist["ids"][:MAX_TRACKS]
     omitted = max(0, len(playlist["ids"]) - len(ids))
     tracks = fetch_tracks(ids)
-    urls = resolve_urls([track["id"] for track in tracks])
+    urls = resolve_urls([track["id"] for track in tracks], level=level)
     sample = next(
         (
             info["url"]
@@ -114,12 +119,16 @@ def _build(playlist_id: str) -> dict:
     host = _pick_host(sample) if sample else None
 
     rows = []
+    total_size = 0
     for index, track in enumerate(tracks, 1):
         info = urls.get(track["id"]) or {}
         available = bool(info.get("url")) and not info.get("fallback")
         ext = (info.get("type") or "mp3").lower()
         if ext not in ("mp3", "flac", "m4a", "aac"):
             ext = "mp3"
+        size = int(info.get("size") or 0)
+        if available:
+            total_size += size
         rows.append(
             {
                 "n": index,
@@ -128,6 +137,8 @@ def _build(playlist_id: str) -> dict:
                 "duration": _duration(track.get("duration") or 0),
                 "url": _https(info["url"], host) if available else "",
                 "name": _filename(index, track, ext),
+                "size": size,
+                "quality": ext.upper(),
                 "available": available,
             }
         )
@@ -136,6 +147,9 @@ def _build(playlist_id: str) -> dict:
         "rows": rows,
         "omitted": omitted,
         "host": host,
+        "level": level,
+        "total_size": total_size,
+        "force_parts": total_size >= ZIP_FORCE_PARTS_BYTES,
     }
 
 
@@ -143,6 +157,7 @@ PAGE_JS = r"""
 'use strict';
 const ZIP_PART_MB = __ZIP_PART_MB__;
 const PART_BYTES = ZIP_PART_MB * 1024 * 1024;
+const FORCE_PARTS = __FORCE_PARTS__;
 const CONCURRENCY = 3;
 
 function setStatus(t) { document.getElementById('status').textContent = t; }
@@ -334,7 +349,7 @@ async function downloadZip() {
   zipBtn.disabled = true;
   stopBtn.hidden = false;
   try {
-    if (window.showSaveFilePicker) {
+    if (window.showSaveFilePicker && !FORCE_PARTS) {
       try {
         const saved = await zipToDisk(list, base, stats);
         setStatus((stopRequested ? 'Partial ZIP saved: ' : 'ZIP saved: ') + saved
@@ -400,11 +415,23 @@ def _render(data: dict) -> str:
     playlist = data["playlist"]
     rows = data["rows"]
     available = sum(1 for row in rows if row["available"])
+    level = data.get("level", PAGE_LEVEL)
+    level_label = "FLAC (best)" if level == "lossless" else "MP3 (standard)"
     page_js = PAGE_JS.replace("__ZIP_PART_MB__", str(ZIP_PART_MB))
+    page_js = page_js.replace(
+        "__FORCE_PARTS__", "true" if data.get("force_parts") else "false"
+    )
     name = html.escape(playlist["name"])
     creator = html.escape(playlist["creator"] or "")
     meta = [part for part in (creator, f"{available}/{len(rows)} available",
-                              AUDIO_LEVEL) if part]
+                              level_label) if part]
+    quality_links = " · ".join(
+        f"<a href='?level={key}'"
+        + (" class='on'" if level == key else "")
+        + f">{label}</a>"
+        for key, label in (("lossless", "FLAC (best)"),
+                           ("standard", "MP3 (standard)"))
+    )
     omitted_note = (
         f"<p class='note'>First {len(rows)} tracks only "
         f"(MAX_TRACKS={MAX_TRACKS}); {data['omitted']} omitted.</p>"
@@ -415,11 +442,19 @@ def _render(data: dict) -> str:
         "fail. Refresh in a minute.</p>"
         if data["host"] is None and available else ""
     )
+    parts_note = (
+        "<p class='note'>This selection is over 3.5 GB: the ZIP is split "
+        "into parts and the browser may ask to allow multiple downloads.</p>"
+        if data.get("force_parts") else ""
+    )
 
     body_rows = []
     for row in rows:
         title = html.escape(row["title"])
-        sub = html.escape(f"{row['artists']} · {row['duration']}")
+        sub_text = f"{row['artists']} · {row['duration']}"
+        if row["available"]:
+            sub_text += f" · {row['quality']}"
+        sub = html.escape(sub_text)
         if row["available"]:
             url = html.escape(row["url"], quote=True)
             fname = html.escape(row["name"], quote=True)
@@ -455,7 +490,10 @@ body {{ margin: 0; background: #0f1115; color: #e7e9ee;
   font: 15px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }}
 header {{ padding: 22px 18px 6px; max-width: 900px; margin: 0 auto; }}
 h1 {{ font-size: 24px; margin: 0 0 4px; }}
-.meta {{ color: #9aa3b2; margin: 0 0 14px; }}
+.meta {{ color: #9aa3b2; margin: 0 0 6px; }}
+.quality {{ color: #9aa3b2; font-size: 14px; margin: 0 0 10px; }}
+.quality a {{ color: #8fb4ff; text-decoration: none; }}
+.quality a.on {{ color: #e7e9ee; font-weight: 600; }}
 .actions {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }}
 button {{ cursor: pointer; border: 1px solid #2c3442; background: #1a2029;
   color: #e7e9ee; border-radius: 8px; padding: 8px 12px; font: inherit; }}
@@ -481,20 +519,24 @@ tr.na .title, tr.na .sub {{ color: #5f6673; }}
 <header>
   <h1>{name}</h1>
   <p class="meta">{html.escape(' · '.join(meta))}</p>
+  <p class="quality">Quality: {quality_links}</p>
   {omitted_note}
   {host_warning}
+  {parts_note}
   <div class="actions">
     <button id="zip" onclick="downloadZip()">Download ZIP ({available})</button>
     <button id="stop" onclick="stopAll()" hidden>Stop</button>
     <button onclick="copyLinks()">Copy all links</button>
     <button onclick="location.reload()">Refresh links</button>
   </div>
-  <p class="note">Download ZIP fetches every track directly from NetEase in
-  your browser and saves a .zip: the audio never passes through this server.
-  In Chrome/Edge it saves one file; other browsers split it into parts of
-  ~{ZIP_PART_MB} MB (allow multiple downloads if asked). The buttons on each
-  row download single tracks. Links are temporary: refresh the page if one
-  stops working. VIP/copyright tracks may be unavailable.</p>
+  <p class="note">FLAC is only available when the owner's account can play it;
+  otherwise the track automatically falls back to MP3. Download ZIP fetches
+  every track directly from NetEase in your browser and saves a .zip: the
+  audio never passes through this server. In Chrome/Edge it saves one file;
+  other browsers split it into parts of ~{ZIP_PART_MB} MB (allow multiple
+  downloads if asked). The buttons on each row download single tracks. Links
+  are temporary: refresh the page if one stops working. VIP/copyright tracks
+  may be unavailable.</p>
   <p id="status" class="status"></p>
 </header>
 <main>
@@ -514,23 +556,28 @@ async def page(request: web.Request) -> web.Response:
     except ValueError as exc:
         return web.Response(text=str(exc), status=400)
 
-    cached = _cache.get(playlist_id)
+    level = (request.query.get("level") or PAGE_LEVEL).strip().lower()
+    if level not in LEVELS:
+        level = PAGE_LEVEL
+    key = f"{playlist_id}:{level}"
+
+    cached = _cache.get(key)
     if cached and cached[0] > time.time():
         data = cached[1]
     else:
-        lock = _locks.setdefault(playlist_id, asyncio.Lock())
+        lock = _locks.setdefault(key, asyncio.Lock())
         async with lock:
-            cached = _cache.get(playlist_id)
+            cached = _cache.get(key)
             if cached and cached[0] > time.time():
                 data = cached[1]
             else:
                 try:
-                    data = await asyncio.to_thread(_build, playlist_id)
+                    data = await asyncio.to_thread(_build, playlist_id, level)
                 except Exception as exc:  # noqa: BLE001
                     return web.Response(
                         text=f"Playlist error: {exc}", status=502
                     )
-                _cache[playlist_id] = (time.time() + CACHE_TTL, data)
+                _cache[key] = (time.time() + CACHE_TTL, data)
 
     return web.Response(
         text=_render(data),

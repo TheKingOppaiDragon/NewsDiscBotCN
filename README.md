@@ -45,7 +45,8 @@ Il comando ha due modalità (`mode`):
 
 - **Direct links page** (default se `DOWNLOAD_PAGE_URL` è impostata): il bot
   posta il link di una pagina web (`link_page.py`) con la lista dei brani e i
-  bottoni di download. L'audio va dal CDN NetEase al browser dell'utente,
+  bottoni di download, in FLAC se l'account può o in MP3 come fallback.
+  L'audio va dal CDN NetEase al browser dell'utente,
   quindi **non consuma banda Render** e non crea file sul worker.
 - **Gofile ZIP**: scarica i brani, crea gli ZIP e li carica su gofile; nel
   canale arriva un solo link. Consuma banda in uscita Render (una volta per
@@ -102,7 +103,8 @@ web service costa 0 $ e, se va in sleep, si risveglia alla prima visita.
    `python link_page.py`, piano **Free**, health check `/healthz`. Nella sua
    tab *Environment* metti:
    - `NETEASE_COOKIE`: lo stesso cookie del worker.
-   - `AUDIO_LEVEL=standard`, `MAX_TRACKS=300`.
+   - `PAGE_LEVEL=lossless` (default; `standard` per MP3), `MAX_TRACKS=300`,
+     `ZIP_PART_MB=200` (facoltativo).
 5. Copia l'URL del web service (`https://newsdiscbot-links.onrender.com` o
    simile), mettilo in `DOWNLOAD_PAGE_URL` del worker e ridistribuisci.
 6. Controlla i **Logs** del worker: `[supervisor] ...`, poi `[news] ...` e
@@ -122,12 +124,18 @@ supervisor lo riavvia con backoff senza fermare l'altro.
   brani (cache 4 minuti), li riscrive su un nodo CDN raggiungibile
   (`m701/m703/m801/m803`) e mostra i bottoni. Il browser scarica il file
   direttamente da NetEase (CORS abilitato) con nome
-  `NN - Artista - Titolo.mp3`.
+  `NN - Artista - Titolo.flac` o `.mp3`.
+- **Qualità**: selettore *FLAC (best)* / *MP3 (standard)*, default
+  `PAGE_LEVEL` (lossless). Il FLAC richiede che l'account del cookie possa
+  riprodurlo: i brani senza FLAC ripiegano automaticamente su MP3, gli altri
+  risultano `unavailable`. Un brano FLAC pesa 40-60 MB (un MP3 ~4-5 MB) e lo
+  scarica chi usa la pagina, non Render.
 - **Download ZIP** scarica i brani nel browser e crea lo ZIP **lì**, senza
   passare dal server: su Chrome/Edge (File System Access API) salva un unico
-  `.zip` scelto dall'utente; sugli altri browser lo divide in parti da
-  `ZIP_PART_MB` (default 200 MB) e il browser può chiedere di consentire i
-  download multipli. C'è anche *Stop* (lo ZIP parziale resta valido).
+  `.zip` scelto dall'utente; sugli altri browser, o se la selezione supera
+  3,5 GB (limite ZIP senza ZIP64), lo divide in parti da `ZIP_PART_MB`
+  (default 200 MB) e il browser può chiedere di consentire i download
+  multipli. C'è anche *Stop* (lo ZIP parziale resta valido).
 - I bottoni su ogni riga scaricano il singolo brano. I link sono temporanei:
   vengono rigenerati a ogni apertura della pagina; se un brano non parte,
   ricarica (`Refresh links`).
