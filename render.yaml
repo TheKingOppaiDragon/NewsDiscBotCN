@@ -1,11 +1,14 @@
 services:
+  # Un solo worker avvia entrambi i bot tramite run_all.py:
+  # news webhook (webhook_bot.py) + musica (music_bot.py).
   - type: worker
     name: newsdiscbot
     runtime: python
     plan: starter
     buildCommand: pip install -r requirements.txt
-    startCommand: python webhook_bot.py
+    startCommand: python run_all.py
     envVars:
+      # --- news Bilibili -> webhook Discord
       - key: WEBHOOK_URL
         sync: false # inserito a mano nel dashboard Render
       - key: MENTION
@@ -18,14 +21,7 @@ services:
         value: "false"
       - key: BILI_COOKIE
         sync: false # cookie di sessione bilibili, se serve
-
-  - type: worker
-    name: newsdiscbot-music
-    runtime: python
-    plan: starter
-    buildCommand: pip install -r requirements.txt
-    startCommand: python music_bot.py
-    envVars:
+      # --- /download playlist NetEase
       - key: DISCORD_TOKEN
         sync: false # token del bot Discord (segreto, inserisci nel dashboard)
       - key: MUSIC_CHANNEL_ID

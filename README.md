@@ -30,12 +30,14 @@ firma WBI e cookie `buvid3` anonimi.
    python bot.py
    ```
 
-## Comando `/download playlist` (bot separato)
+## Comando `/download playlist`
 
 Un webhook non può ricevere slash command: serve un bot connesso al gateway.
-`music_bot.py` è un processo separato che usa lo stesso `DISCORD_TOKEN` e
-funziona **solo** nel canale `MUSIC_CHANNEL_ID` (default
-`1220851890179539086`). Il webhook delle news su Render resta intatto.
+`music_bot.py` è un processo separato avviato dallo stesso worker delle news
+tramite `run_all.py`, usa `DISCORD_TOKEN` e funziona **solo** nel canale
+`MUSIC_CHANNEL_ID` (default `1220851890179539086`). Il webhook delle news
+resta com'è: `run_all.py` avvia `webhook_bot.py` e `music_bot.py` insieme,
+riavviandoli se uno dei due esce.
 
 1. **Invito**: se il bot era stato invitato solo con scope `bot`, re-invitalo
    con `bot applications.commands` (Applications → OAuth2 → URL Generator, o
@@ -53,43 +55,40 @@ funziona **solo** nel canale `MUSIC_CHANNEL_ID` (default
      ```
 3. **Avvio in locale** (solo per test):
    ```bash
-   python music_bot.py
+   python run_all.py   # news + musica insieme
+   python music_bot.py # solo il bot musica
    ```
 4. Nel canale configurato: `/download playlist link:<link o ID>`.
 
 ### Deploy su Render
 
-Il bot è pensato per girare come **background worker** su Render, così il tuo
-PC può restare spento. Gli utenti del server ricevono un link gofile e
-scaricano con la propria connessione: il traffico di download non passa dal
-bot.
+Tutto gira in **un unico background worker** (`python run_all.py`), così paghi
+un solo servizio e gestisci un solo progetto. Gli utenti del server ricevono un
+link gofile e scaricano con la propria connessione: il traffico di download non
+passa dal bot.
 
-1. Carica il repo su GitHub e crea/aggiorna il Blueprint: `render.yaml` ora
-   contiene anche il worker `newsdiscbot-music` (`python music_bot.py`) accanto
-   al worker delle news. Restano due servizi separati nello **stesso progetto**
-   Render: uno non tocca l'altro.
-   Serve un piano a pagamento per i worker: il piano *Starter* da 512 MB basta
-   (~7 $/mese).
-   - Se il progetto su Render è già un Blueprint, dal dashboard fai
-     **Sync** (o *Manual Sync*): comparirà il nuovo worker.
-   - Se il servizio news era stato creato a mano, crea un **Background
-     Worker** nello stesso progetto collegato allo stesso repo, build
-     `pip install -r requirements.txt`, start `python music_bot.py`.
-2. Prima di avviarlo, **invita il bot Discord** nel server del canale musica:
-   un webhook e un bot sono cose diverse, il comando slash richiede che il bot
-   sia membro del server (scope `bot applications.commands`). Il canale può
-   essere vuoto: non serve un webhook lì.
-3. Nel dashboard Render compila le variabili segrete del worker:
+1. Se esiste ancora un worker separato per la musica, **sospendilo o
+   eliminalo**: due bot musica con lo stesso token si danno fastidio (e paghi
+   due servizi). Il solo worker da tenere è quello delle news.
+2. Nel worker esistente, *Settings* → *Build & Deploy* → **Start Command**:
+   cambia `python webhook_bot.py` in **`python run_all.py`** e salva.
+3. Nella tab *Environment* dello stesso worker aggiungi:
    - `DISCORD_TOKEN`: token del bot (lo stesso del test locale).
    - `NETEASE_COOKIE`: `MUSIC_U=...; __csrf=...` del tuo account.
-   - `MUSIC_CHANNEL_ID`: è già `1220851890179539086` in `render.yaml`; per
-     testare usa `1575418675354280037`. Cambiarlo richiede un sync/restart del
-     worker.
-4. Le variabili non segrete (`MAX_TRACKS=300`, `AUDIO_LEVEL=exhigh`,
-   `HOST_PART_MB=300`, `CHUNK_MB=200`, `COOLDOWN_MIN=10`) sono già in
-   `render.yaml`.
+   - `MUSIC_CHANNEL_ID`: `1220851890179539086` (per testare usa
+     `1575418675354280037`).
+   - `MAX_TRACKS=300`, `AUDIO_LEVEL=exhigh`, `HOST_PART_MB=300`,
+     `CHUNK_MB=200`, `CHUNK_MAX_TRACKS=30`, `COOLDOWN_MIN=10`.
+4. Avvia il deploy e controlla i **Logs**: righe `[supervisor] ...`, poi
+   `[news] ...` e `[music] ...`; nel bot musica deve comparire
+   `Logged in as ...`, `Channel: #...`, `Registered /download command`.
 5. Non tenere in esecuzione il bot in locale e su Render contemporaneamente
    con lo stesso token: per testare in locale, sospendi il worker Render.
+
+Resource: i due processi condividono 512 MB di RAM e ~0,6 GB di disco di picco
+(solo quando scarica una playlist). Se il worker va in OOM durante playlist
+grosse, passa a un'istanza più grande. Se muore un solo processo, il supervisor
+lo riavvia con backoff senza fermare l'altro.
 
 Come funziona:
 - Il worker scarica i brani una parte alla volta, crea lo ZIP e lo carica su
